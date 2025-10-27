@@ -1,407 +1,361 @@
+import React, {useMemo, useState} from 'react';
+import {Bar} from 'react-chartjs-2';
 import {
-    initializeBlock,
-    useBase,
-    useRecords,
-    useGlobalConfig,
-    globalConfig,
-    TablePickerSynced,
-    ViewPickerSynced,
-    FieldPickerSynced,
-    SelectButtonsSynced,
     Box,
     Button,
+    FormField,
     Heading,
-    FormField, Input,
+    Input,
+    Text,
+    initializeBlock,
 } from '@airtable/blocks/ui';
-import React, {useState} from 'react';
-import {CopyToClipboard} from 'react-copy-to-clipboard';
-import {FieldType} from '@airtable/blocks/models';
 
-// This block uses chart.js and the react-chartjs-2 packages.
-// Install them by running this in the terminal:
-// npm install chart.js react-chartjs-2
-import {Bar} from 'react-chartjs-2';
+const DEFAULT_SOURCES = [
+    {name: 'Strom', consumption: 0, consumptionVariance: 5, price: 0, priceVariance: 5, capacity: 0, networkCharge: 0},
+    {name: 'Erdgas', consumption: 0, consumptionVariance: 5, price: 0, priceVariance: 5, capacity: 0, networkCharge: 0},
+    {name: 'Heizöl', consumption: 0, consumptionVariance: 5, price: 0, priceVariance: 5, capacity: 0, networkCharge: 0},
+    {name: 'Biomasse', consumption: 0, consumptionVariance: 5, price: 0, priceVariance: 5, capacity: 0, networkCharge: 0},
+    {name: 'Fernwärme', consumption: 0, consumptionVariance: 5, price: 0, priceVariance: 5, capacity: 0, networkCharge: 0},
+];
 
-const GlobalConfigKeys = {
-    TABLE_ID: 'tableId',
-    VIEW_ID: 'viewId',
-    X_FIELD_ID: 'xFieldId',
-    VALUE_1: 'value1Id',
-    VALUE_2: 'value2Id',
-    VALUE_3: 'value3Id',
-    CHART_TYPE: 'chartType',
-    TABLESAVE_ID: 'tableSaveId',
-    ATTACHMENT_FIELD_ID: 'attachmentId',
-    LINK_FIELD_ID: 'linkId',
-};
+function EnergyMonteCarloBlock() {
+    const [energySources, setEnergySources] = useState(DEFAULT_SOURCES);
+    const [iterations, setIterations] = useState(5000);
+    const [simulationResult, setSimulationResult] = useState(null);
 
+    const hasValidInputs = useMemo(() => {
+        return energySources.some(source => source.consumption > 0 && source.price > 0);
+    }, [energySources]);
 
+    const handleInputChange = (index, field, rawValue) => {
+        const numericFields = [
+            'consumption',
+            'consumptionVariance',
+            'price',
+            'priceVariance',
+            'capacity',
+            'networkCharge',
+        ];
 
-function SimpleChartBlock() {
-    const base = useBase();
-    const globalConfig = useGlobalConfig();
+        const value = numericFields.includes(field) ? parseFloat(rawValue) || 0 : rawValue;
 
-    const tableId = globalConfig.get(GlobalConfigKeys.TABLE_ID);
-    const table = base.getTableByIdIfExists(tableId);
+        setEnergySources(prev => {
+            const updated = [...prev];
+            updated[index] = {...updated[index], [field]: value};
+            return updated;
+        });
+    };
 
-    const tableSaveId = globalConfig.get(GlobalConfigKeys.TABLESAVE_ID);
-    const tableSave = base.getTableByIdIfExists(tableSaveId);
+    const handleSimulate = () => {
+        const sanitizedIterations = Math.min(Math.max(parseInt(iterations, 10) || 0, 100), 50000);
+        setIterations(sanitizedIterations);
+        const result = runMonteCarloSimulation(energySources, sanitizedIterations);
+        setSimulationResult(result);
+    };
 
-    const viewId = globalConfig.get(GlobalConfigKeys.VIEW_ID);
-    const view = table ? table.getViewByIdIfExists(viewId) : null;
+    const chartData = useMemo(() => {
+        if (!simulationResult) {
+            return null;
+        }
 
-    const xFieldId = globalConfig.get(GlobalConfigKeys.X_FIELD_ID);
-    const xField = table ? table.getFieldByIdIfExists(xFieldId) : null;
+        const labels = simulationResult.energyStats.map(stat => stat.name);
+        const meanData = simulationResult.energyStats.map(stat => stat.meanCost);
 
-    const attachmentId = globalConfig.get(GlobalConfigKeys.ATTACHMENT_FIELD_ID);
-    const attachment = tableSave ? tableSave.getFieldByIdIfExists(attachmentId) : null;
+        labels.push('Gesamt');
+        meanData.push(simulationResult.totalStats.meanCost);
 
-    const linkId = globalConfig.get(GlobalConfigKeys.LINK_FIELD_ID);
-    const link = tableSave ? tableSave.getFieldByIdIfExists(linkId) : null;
-
-    const value1Id = globalConfig.get(GlobalConfigKeys.VALUE_1);
-    const value1 = table ? table.getFieldByIdIfExists(value1Id) : null;  
-
-    const value2Id = GlobalConfigKeys.VALUE_2 ? globalConfig.get(GlobalConfigKeys.VALUE_2): null ;
-    const value2 = table ? table.getFieldByIdIfExists(value2Id) : null;  
-
-    const value3Id = globalConfig.get(GlobalConfigKeys.VALUE_3);
-    const value3 = table ? table.getFieldByIdIfExists(value3Id) : null;  
-
-    var chartType =  globalConfig.get(GlobalConfigKeys.CHART_TYPE) == null ? 'bar' : globalConfig.get(GlobalConfigKeys.CHART_TYPE);
-    
-    
-    const records = useRecords(view);
-
-    var data = {};
-
-    if (records && xField && value1 && !value2 && !value3){
-         data = getChartData({records, xField, value1, chartType:chartType});
-    } else if (records && xField && value1 && value2 && !value3) {
-        data = getChartData({records, xField, value1, value2, chartType:chartType }) ;
-    } else if (records && xField && value1 && value2 && value3) {
-        data = getChartData({records, xField, value1, value2, value3, chartType:chartType }) ;
-    } else if (records && xField && value1 && !value2 && value3) {
-        data = getChartData({records, xField, value1, value2, value3, chartType:chartType }) ;
-    } else {
-        data = null;
-    }
-
-
-    const chartPayload = { 'type' : chartType , 'data':  data };
-    const encodedPayload = encodeURIComponent(JSON.stringify(chartPayload));
-
-    const shouldButtonBeDisabled = !attachment && !link;
-    
-    const chartUrl = `https://quickchart.io/chart?bkg=white&c=${encodedPayload}`
-
-    const dataToSave ={
-        "tableSave" : tableSave,
-        "linkId": linkId,
-        "attachmentId": attachmentId,
-        "chartUrl": chartUrl,
-
-    }
-
-    
+        return {
+            labels,
+            datasets: [
+                {
+                    label: 'Ø Gesamtkosten (€/Jahr)',
+                    backgroundColor: '#4d89f9',
+                    borderColor: '#1f5bd6',
+                    data: meanData,
+                },
+            ],
+        };
+    }, [simulationResult]);
 
     return (
-        <React.Fragment>
-        <Box
-            position="absolute"
-            top={0}
-            left={0}
-            right={0}
-            bottom={0}
-            display="flex"
-            flexDirection="column"
-        >
-            <Settings table={table} />
-            {data && (
-                <React.Fragment>
-                <Box position="relative" flex="auto" padding={3}>
-                    <img src={chartUrl}
-        alt="Airchart"  height = "auto" width = "100%" ></img> 
-                </Box>
-                
-                    
-                    <Box display="flex" padding={3}  flexDirection = "column">
-                    <div><b>Link to the chart:</b></div>
-                    <Box display="flex" padding={3} paddingRight={5} >
-                        <Box display="flex" width="50%" paddingRight={1}>
-                        <Input
-                            value={chartUrl}
-                             
-                            placeholder="Placeholder"
-                             
-                        />
-                        </Box>
-                        <CopyToClipboard text={chartUrl}> 
-                            <Button icon="clipboard" width="33%" >
-                            Copy link to the chart
-                            </Button>
-                               
-                        </CopyToClipboard>
-                    
-                     </Box></Box>
-                    <br></br>
-                    <br></br>
-                
-                <Box position="relative" flex="auto" padding={3}>
-                <Heading> Save the image or link to your base </Heading>
-                <div><b>Select table (different from your data table) to store image and link</b></div>
-                    
-                <React.Fragment>
-        <Box display="flex" padding={3} flexDirection = "column">
-            <Box display="flex" padding={3} borderBottom="thick">
-                <FormField label="Table" width="33%" paddingRight={1} marginBottom={0}>
-                    <TablePickerSynced globalConfigKey={GlobalConfigKeys.TABLESAVE_ID} />
-                </FormField>
-                {tableSave && (
-                    <FormField label="Attachment column" width="33%" paddingLeft={1} marginBottom={0}>
-                    <FieldPickerSynced
-                        table={tableSave}
-                        globalConfigKey={GlobalConfigKeys.ATTACHMENT_FIELD_ID}
-                        shouldAllowPickingNone={true}
-                        allowedTypes={[FieldType.MULTIPLE_ATTACHMENTS]}
-                    />
-                </FormField>
-                )}
-                {tableSave && (
-                    <FormField label="Image link column" width="33%" paddingLeft={1} marginBottom={0}>
-                    <FieldPickerSynced
-                        table={tableSave}
-                        globalConfigKey={GlobalConfigKeys.LINK_FIELD_ID}
-                        shouldAllowPickingNone={true}
-                        allowedTypes={[FieldType.SINGLE_LINE_TEXT,FieldType.MULTILINE_TEXT,FieldType.RICH_TEXT,FieldType.URL]}
-                    />
-                </FormField>
-                    
-                )}
+        <Box padding={3}>
+            <Heading size="large">Monte-Carlo Simulation der Energiekosten</Heading>
+            <Text marginY={2}>
+                Geben Sie Verbrauch, Preis, Bandbreiten und Netzentgelte für die jeweiligen Energieträger an und starten Sie die Simulation.
+                Die Bandbreiten werden als ±%-Schwankung um den angegebenen Mittelwert interpretiert und es wird eine Gleichverteilung angenommen.
+            </Text>
 
+            <Box marginY={3}>
+                <Heading size="small">Eingabedaten</Heading>
+                <Box as="table" width="100%" marginTop={2} className="input-table">
+                    <thead>
+                        <tr>
+                            <th align="left">Energieträger</th>
+                            <th align="right">Verbrauch (MWh/Jahr)</th>
+                            <th align="right">Bandbreite Verbrauch (%)</th>
+                            <th align="right">Arbeitspreis (€/MWh)</th>
+                            <th align="right">Bandbreite Preis (%)</th>
+                            <th align="right">Leistung (MW)</th>
+                            <th align="right">Netzentgelt (€/MW)</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {energySources.map((source, index) => (
+                            <tr key={source.name}>
+                                <td>{source.name}</td>
+                                <td>
+                                    <Input
+                                        type="number"
+                                        value={String(source.consumption)}
+                                        onChange={value => handleInputChange(index, 'consumption', value)}
+                                        width="100%"
+                                    />
+                                </td>
+                                <td>
+                                    <Input
+                                        type="number"
+                                        value={String(source.consumptionVariance)}
+                                        onChange={value => handleInputChange(index, 'consumptionVariance', value)}
+                                        width="100%"
+                                    />
+                                </td>
+                                <td>
+                                    <Input
+                                        type="number"
+                                        value={String(source.price)}
+                                        onChange={value => handleInputChange(index, 'price', value)}
+                                        width="100%"
+                                    />
+                                </td>
+                                <td>
+                                    <Input
+                                        type="number"
+                                        value={String(source.priceVariance)}
+                                        onChange={value => handleInputChange(index, 'priceVariance', value)}
+                                        width="100%"
+                                    />
+                                </td>
+                                <td>
+                                    <Input
+                                        type="number"
+                                        value={String(source.capacity)}
+                                        onChange={value => handleInputChange(index, 'capacity', value)}
+                                        width="100%"
+                                    />
+                                </td>
+                                <td>
+                                    <Input
+                                        type="number"
+                                        value={String(source.networkCharge)}
+                                        onChange={value => handleInputChange(index, 'networkCharge', value)}
+                                        width="100%"
+                                    />
+                                </td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </Box>
             </Box>
-            
-        </Box>
-            
-        <Box display="flex" flexDirection = "column" padding={3}  >
-            <Button onClick={async function(){
-                    await save(dataToSave)
-            }}   
-            size="large"
-            disabled={shouldButtonBeDisabled}
-            variant="primary">
-                Save
-            </Button>
-        </Box>
-        </React.Fragment>
 
-                </Box>
-                
-                </React.Fragment>             
+            <Box marginBottom={3} display="flex" alignItems="center">
+                <FormField label="Anzahl Simulationen" width="25%" marginRight={2} marginBottom={0}>
+                    <Input
+                        type="number"
+                        value={String(iterations)}
+                        onChange={value => setIterations(parseInt(value, 10) || 0)}
+                        width="100%"
+                    />
+                </FormField>
+                <Button
+                    onClick={handleSimulate}
+                    variant="primary"
+                    size="large"
+                    disabled={!hasValidInputs}
+                >
+                    Simulation starten
+                </Button>
+            </Box>
+
+            {!hasValidInputs && (
+                <Text textColor="light">
+                    Bitte geben Sie für mindestens einen Energieträger einen Verbrauch und einen Arbeitspreis &gt; 0 ein.
+                </Text>
             )}
-                              
-            
+
+            {simulationResult && (
+                <Box marginTop={4}>
+                    <Heading size="small">Simulationsergebnisse</Heading>
+                    <ResultTable simulationResult={simulationResult} />
+                    <Box marginTop={4}>
+                        <Heading size="small">Visualisierung (Ø Gesamtkosten)</Heading>
+                        <Bar
+                            data={chartData}
+                            options={{
+                                maintainAspectRatio: false,
+                                scales: {
+                                    yAxes: [
+                                        {
+                                            ticks: {
+                                                callback: value => `${value.toLocaleString('de-DE')} €`,
+                                            },
+                                        },
+                                    ],
+                                },
+                                tooltips: {
+                                    callbacks: {
+                                        label: tooltipItem => `${Number(tooltipItem.yLabel).toLocaleString('de-DE')} €`,
+                                    },
+                                },
+                            }}
+                            height={300}
+                        />
+                    </Box>
+                </Box>
+            )}
         </Box>
-        
-        </React.Fragment>
     );
 }
 
+function ResultTable({simulationResult}) {
+    const {energyStats, totalStats} = simulationResult;
 
+    const formatNumber = value => value.toLocaleString('de-DE', {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 0,
+    });
 
+    const formatCurrency = value => `${value.toLocaleString('de-DE', {
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 0,
+    })} €`;
 
-function getChartData({records, xField, value1, value2, value3, chartType}) {
-    const labels = [];
-    const points = [];   
-    const points2 = [];   
-    const points3 = [];    
+    const rows = energyStats.map(stat => ({
+        name: stat.name,
+        mean: formatCurrency(stat.meanCost),
+        min: formatCurrency(stat.minCost),
+        max: formatCurrency(stat.maxCost),
+        stdDev: `${formatNumber(stat.stdDev)} €`,
+    }));
 
-    for (const record of records) {
-        const xValue = record.getCellValue(xField);
-        const label = xValue === null ? 'Empty' : record.getCellValueAsString(xField);
-        labels.push(label);
+    rows.push({
+        name: 'Gesamt',
+        mean: formatCurrency(totalStats.meanCost),
+        min: formatCurrency(totalStats.minCost),
+        max: formatCurrency(totalStats.maxCost),
+        stdDev: `${formatNumber(totalStats.stdDev)} €`,
+    });
 
-        const seriesValue1 = record.getCellValue(value1);    
-        const point = seriesValue1 === null ? 0 : record.getCellValueAsString(value1);    
-        points.push(point);
-        
-        const seriesValue2 = value2 ? record.getCellValue(value2): null;    
-        const point2 = seriesValue2 === null ? 0 : record.getCellValueAsString(value2);    
-        points2.push(point2);
+    return (
+        <Box as="table" width="100%" className="result-table" marginTop={2}>
+            <thead>
+                <tr>
+                    <th align="left">Energieträger</th>
+                    <th align="right">Ø Gesamtkosten</th>
+                    <th align="right">Minimum</th>
+                    <th align="right">Maximum</th>
+                    <th align="right">Standardabweichung</th>
+                </tr>
+            </thead>
+            <tbody>
+                {rows.map(row => (
+                    <tr key={row.name}>
+                        <td>{row.name}</td>
+                        <td align="right">{row.mean}</td>
+                        <td align="right">{row.min}</td>
+                        <td align="right">{row.max}</td>
+                        <td align="right">{row.stdDev}</td>
+                    </tr>
+                ))}
+            </tbody>
+        </Box>
+    );
+}
 
-        const seriesValue3 = value3 ? record.getCellValue(value3): null;    
-        const point3 = seriesValue3 === null ? 0 : record.getCellValueAsString(value3);    
-        points3.push(point3);
+function runMonteCarloSimulation(energySources, iterations) {
+    const energyStats = [];
+    const totalCosts = new Array(iterations).fill(0);
 
+    for (const source of energySources) {
+        const costs = [];
 
+        for (let i = 0; i < iterations; i++) {
+            const consumptionFactor = sampleUniform(1 - source.consumptionVariance / 100, 1 + source.consumptionVariance / 100);
+            const priceFactor = sampleUniform(1 - source.priceVariance / 100, 1 + source.priceVariance / 100);
 
-    }    
-    
-    
+            const sampledConsumption = Math.max(source.consumption * consumptionFactor, 0);
+            const sampledPrice = Math.max(source.price * priceFactor, 0);
 
-    const data = {
-        labels,
-        datasets: [
-            {
-                label: value1.name,
-                //backgroundColor: '#2100f1',
-                data: points,
-                fill:false,
-                
-            }, 
+            const variableCost = sampledConsumption * sampledPrice;
+            const networkCost = Math.max(source.capacity, 0) * Math.max(source.networkCharge, 0);
+            const total = variableCost + networkCost;
 
-        ],
-    };
-    if ( chartType == "line"){
-        data.datasets[0]['borderColor'] = '#4d89f9';
+            costs.push(total);
+            totalCosts[i] += total;
+        }
+
+        energyStats.push({
+            name: source.name,
+            ...calculateStatistics(costs),
+        });
     }
 
-    if (value2){
-        
-        const data2 = value2 ?  {
-            label: value2.name,
-            //backgroundColor: '#4380f1',
-            data: points2,
-            fill:false,
-            //borderColor:'#4380f1',
-        }: null;
+    const totalStats = calculateStatistics(totalCosts);
 
-        if (value2 && chartType == "line"){
-            data2['borderColor'] = '#00b88a';
-        }
-
-        data.datasets.push(data2)
-    };
-    
-    if (value3){
-        
-        const data3 = value3 ?  {
-            label: value3.name,
-            //backgroundColor: '#21bbf1',
-            data: points3, 
-            fill:false,
-            //borderColor:'#21bbf1',
-        }: null;
-
-        if (value3 && chartType == "line"){
-            data3['borderColor'] = '#ff9f40';
-        }
-
-
-        data.datasets.push(data3)
-    };
-    
-
-
-    return data;
+    return {energyStats, totalStats};
 }
 
-function Settings({table}, value) {
-       
-    const options = [
-        { value: "bar", label: "Bar" },
-        { value: "line", label: "Line" },
-        { value: "pie", label: "Pie Chart" }
-    ];
-    return (
-        <Box display="flex" padding={3} borderBottom="thick" flexDirection = "column">
-            <Box display="flex" padding={3} borderBottom="thick">
-                <FormField label="Table" width="25%" paddingRight={1} marginBottom={0}>
-                    <TablePickerSynced globalConfigKey={GlobalConfigKeys.TABLE_ID} />
-                </FormField>
-                {table && (
-                    <FormField label="View" width="25%" paddingX={1} marginBottom={0}>
-                        <ViewPickerSynced table={table} globalConfigKey={GlobalConfigKeys.VIEW_ID} />
-                    </FormField>
-                )}
-                {table && (
-                    <FormField label="Chart type" width="50%" paddingLeft={1} marginBottom={0}>
-                       <SelectButtonsSynced
-                        globalConfigKey={GlobalConfigKeys.CHART_TYPE}
-                        options={options}
-                        />
-                    </FormField>
-                )}
+function sampleUniform(min, max) {
+    if (!isFinite(min) || !isFinite(max) || min === max) {
+        return 1;
+    }
 
-            </Box>
-            <Box display="flex" padding={3} borderBottom="thick">
-            {table && (
-                    <FormField label="X-axis field" width="25%" paddingLeft={1} marginBottom={0}>
-                        <FieldPickerSynced
-                            table={table}
-                            globalConfigKey={GlobalConfigKeys.X_FIELD_ID}
-                        />
-                    </FormField>
-                )}
-                {table && (
-                    <FormField label="Series 1" width="25%" paddingLeft={1} marginBottom={0}>
-                        <FieldPickerSynced
-                            table={table}
-                            globalConfigKey={GlobalConfigKeys.VALUE_1}
-                        />
-                    </FormField>
-                )}
-                {table && (
-                    <FormField label="Series 2" width="25%" paddingLeft={1} marginBottom={0}>
-                        <FieldPickerSynced
-                            table={table}
-                            globalConfigKey={GlobalConfigKeys.VALUE_2}
-                            shouldAllowPickingNone={true}
-                        />
-                    </FormField>
-                )}
-                {table && (
-                    <FormField label="Series 3" width="25%" paddingLeft={1} marginBottom={0}>
-                        <FieldPickerSynced
-                            table={table}
-                            globalConfigKey={GlobalConfigKeys.VALUE_3}
-                            shouldAllowPickingNone={true}
-                        />
-                    </FormField>
-                )}
-            </Box>
-            
-            
-        </Box>
-    );
+    const lower = Math.min(min, max);
+    const upper = Math.max(min, max);
+
+    return lower + Math.random() * (upper - lower);
 }
 
+function calculateStatistics(values) {
+    if (values.length === 0) {
+        return {
+            meanCost: 0,
+            minCost: 0,
+            maxCost: 0,
+            stdDev: 0,
+        };
+    }
 
+    let sum = 0;
+    let min = values[0];
+    let max = values[0];
 
-async function save(dataToSave){
-    
-    const recordFields = {}
-    
-    dataToSave.linkId = dataToSave.tableSave.getFieldByIdIfExists(dataToSave.linkId) ? dataToSave.linkId : null;
-    dataToSave.attachmentId = dataToSave.tableSave.getFieldByIdIfExists(dataToSave.attachmentId) ? dataToSave.attachmentId : null;
-
-    if (dataToSave.linkId){
-        recordFields[[dataToSave.linkId]] = dataToSave.chartUrl
-    };
-    
-   
-
-    if (dataToSave.attachmentId ){
-        recordFields[[dataToSave.attachmentId]] = [{
-            
-                "filename": "chart.png",
-                "url": dataToSave.chartUrl,
-                
-            
-        }]
-    };
-
-
-    async function createNewRecordAsync(recordFields) {
-        if (dataToSave.tableSave.hasPermissionToCreateRecord(recordFields)) {
-            await dataToSave.tableSave.createRecordAsync(recordFields);
+    for (const value of values) {
+        sum += value;
+        if (value < min) {
+            min = value;
         }
-        // New record has been saved to Airtable servers.
-        alert(`new record has been created`);
+        if (value > max) {
+            max = value;
+        }
+    }
+
+    const mean = sum / values.length;
+
+    let varianceSum = 0;
+    for (const value of values) {
+        const diff = value - mean;
+        varianceSum += diff * diff;
+    }
+
+    const variance = varianceSum / values.length;
+    const stdDev = Math.sqrt(variance);
+
+    return {
+        meanCost: mean,
+        minCost: min,
+        maxCost: max,
+        stdDev,
     };
-
-    createNewRecordAsync(recordFields);
-
 }
 
-initializeBlock(() => <SimpleChartBlock />);
+initializeBlock(() => <EnergyMonteCarloBlock />);
